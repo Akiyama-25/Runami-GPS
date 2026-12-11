@@ -87,6 +87,8 @@
     <string name="joystick_disabled">Joystick disabled</string>
     <string name="advanced_hook">Deep Binder &amp; GNSS Spoofing (Reboot-free)</string>
     <string name="advanced_summary">Intercept ILocationManager Binder IPC and GNSS satellite status inside target apps without System Framework or reboot</string>
+    <string name="block_auxiliary_location">Block Wi-Fi / BLE / Cell assisted location</string>
+    <string name="block_auxiliary_location_summary">Block Wi-Fi, Bluetooth LE, cell tower, and raw NMEA/GNSS measurement scans inside scoped apps to prevent location leaks</string>
     <string name="random_position">Random location jitter</string>
     <string name="random_position_summary">Randomly jitter coordinates slightly around the set location</string>
     <string name="drawer_open">Open</string>

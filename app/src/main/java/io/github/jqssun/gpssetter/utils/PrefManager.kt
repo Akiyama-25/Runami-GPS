@@ -14,6 +14,7 @@ object PrefManager {
     private const val LATITUDE = "latitude"
     private const val LONGITUDE = "longitude"
     private const val HOOKED_SYSTEM = "system_hooked"
+    private const val BLOCK_AUXILIARY_LOCATION = "block_auxiliary_location"
     private const val RANDOM_POSITION = "random_position"
     private const val ACCURACY_SETTING = "accuracy_level"
     private const val MAP_TYPE = "map_type"
@@ -55,6 +56,13 @@ object PrefManager {
     var isSystemHooked: Boolean
         get() = pref.getBoolean(HOOKED_SYSTEM, true)
         set(value) { pref.edit().putBoolean(HOOKED_SYSTEM, value).apply() }
+
+    var isBlockAuxiliaryLocation: Boolean
+        get() = pref.getBoolean(BLOCK_AUXILIARY_LOCATION, true)
+        set(value) {
+            pref.edit().putBoolean(BLOCK_AUXILIARY_LOCATION, value).apply()
+            makeWorldReadable()
+        }
 
     var isRandomPosition: Boolean
         get() = pref.getBoolean(RANDOM_POSITION, false)

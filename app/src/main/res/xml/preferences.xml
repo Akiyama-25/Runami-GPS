@@ -79,6 +79,15 @@
             android:widgetLayout="@layout/preference_switch_widget"
         />
 
+        <SwitchPreferenceCompat
+            android:title="@string/block_auxiliary_location"
+            android:summary="@string/block_auxiliary_location_summary"
+            android:key="block_auxiliary_location"
+            android:defaultValue="true"
+            android:icon="@drawable/ic_advanced_hook"
+            android:widgetLayout="@layout/preference_switch_widget"
+        />
+
         <EditTextPreference
             android:defaultValue="10"
             android:digits="0123456789"
