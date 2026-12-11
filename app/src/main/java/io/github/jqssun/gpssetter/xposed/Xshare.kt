@@ -49,6 +49,12 @@ class Xshare {
             true
         )
 
+    val isBlockAuxiliaryLocation: Boolean
+        get() = pref().getBoolean(
+            "block_auxiliary_location",
+            true
+        )
+
     val isRandomPosition: Boolean
         get() = pref().getBoolean(
             "random_position",

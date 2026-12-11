@@ -77,6 +77,9 @@ object LocationHook {
     @Volatile
     private var isAdvancedHookCache: Boolean = true
 
+    @Volatile
+    private var isBlockAuxiliaryLocationCache: Boolean = true
+
     private val settings = Xshare()
 
     @Volatile
@@ -114,10 +117,14 @@ object LocationHook {
     private val hookedBinderListenerClasses = Collections.newSetFromMap(ConcurrentHashMap<Class<*>, Boolean>())
     private val hookedBinderCallbackClasses = Collections.newSetFromMap(ConcurrentHashMap<Class<*>, Boolean>())
     private val hookedGnssCallbackClasses = Collections.newSetFromMap(ConcurrentHashMap<Class<*>, Boolean>())
+    private val hookedGmsTaskClasses = Collections.newSetFromMap(ConcurrentHashMap<Class<*>, Boolean>())
+    private val hookedGmsSuccessListenerClasses = Collections.newSetFromMap(ConcurrentHashMap<Class<*>, Boolean>())
 
     private val activeListeners = Collections.synchronizedMap(WeakHashMap<LocationListener, String>())
     private val activeBinderListeners = Collections.synchronizedMap(WeakHashMap<Any, String>())
     private val activeGmsCallbacks = Collections.synchronizedMap(WeakHashMap<Any, Boolean>())
+    private val trackedLocationTasks = Collections.synchronizedMap(WeakHashMap<Any, Boolean>())
+    private val trackedSuccessListeners = Collections.synchronizedMap(WeakHashMap<Any, Boolean>())
 
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
     private var isLiveTickerScheduled = false
@@ -479,6 +486,7 @@ object LocationHook {
 
             isStartedCache = settings.isStarted
             isAdvancedHookCache = settings.isHookedSystem
+            isBlockAuxiliaryLocationCache = settings.isBlockAuxiliaryLocation
 
             val baseLat = settings.getLat
             val baseLng = settings.getLng
@@ -532,6 +540,10 @@ object LocationHook {
         if (isIgnoredPackage(packageName)) return false
         updateLocation()
         return isStartedCache
+    }
+
+    private fun isAuxiliaryBlockActive(packageName: String): Boolean {
+        return isSpoofingActive(packageName) && isBlockAuxiliaryLocationCache
     }
 
     private fun cacheRealLocationIfValid(loc: Location?) {
@@ -700,7 +712,7 @@ object LocationHook {
                 methodSig = "LocationHook.initHooks(LoadPackageParam)",
                 active = active,
                 provider = "all",
-                extraNote = "process=${lpparam.processName}, advancedHook=$isAdvancedHookCache"
+                extraNote = "process=${lpparam.processName}, advancedHook=$isAdvancedHookCache, blockAux=$isBlockAuxiliaryLocationCache"
             ),
             isSpoofed = active,
             throttleMs = 0L
@@ -715,7 +727,11 @@ object LocationHook {
         hookLocationResultClass(lpparam, pkgName)
         hookLocationManagerClass(lpparam, pkgName)
         hookGmsLocationClasses(lpparam, pkgName)
+        hookPendingIntentLocationExtras(lpparam, pkgName)
         hookGnssAndMockDetection(lpparam, pkgName)
+
+        // Layer 3: Auxiliary Location Leak Prevention (Wi-Fi / BLE / Cell / NMEA / GNSS Measurements)
+        hookAuxiliaryLocationSources(lpparam, pkgName)
     }
 
     /**
@@ -986,6 +1002,30 @@ object LocationHook {
                         }
                     )
                 }
+                "registerGnssNmeaCallback", "addGnssMeasurementsListener", "registerGnssMeasurementsCallback" -> {
+                    XposedBridge.hookMethod(
+                        method,
+                        object : XC_MethodHook() {
+                            override fun beforeHookedMethod(param: MethodHookParam) {
+                                if (!isAuxiliaryBlockActive(pkgName)) return
+                                param.result = if (method.returnType == Boolean::class.javaPrimitiveType) true else null
+                                HookLogReporter.recordLocationRequest(
+                                    packageName = pkgName,
+                                    action = "[Binder] ILocationManager.${method.name} (已阻断)",
+                                    details = buildDetailedLocationLog(
+                                        layer = "Binder/AntiLeak",
+                                        methodSig = "ILocationManager\$Stub\$Proxy.${method.name}",
+                                        active = true,
+                                        provider = LocationManager.GPS_PROVIDER,
+                                        extraNote = "已阻断原始 NMEA/GNSS 测量回调以防定位泄漏"
+                                    ),
+                                    isSpoofed = true,
+                                    throttleMs = 4000L
+                                )
+                            }
+                        }
+                    )
+                }
             }
         }
     }
@@ -1232,6 +1272,19 @@ object LocationHook {
                             override fun beforeHookedMethod(param: MethodHookParam) {
                                 if (isSpoofingActive(pkgName)) {
                                     param.result = true
+                                }
+                            }
+                        }
+                    )
+                }
+                "writeToParcel" -> {
+                    XposedBridge.hookMethod(
+                        method,
+                        object : XC_MethodHook() {
+                            override fun beforeHookedMethod(param: MethodHookParam) {
+                                if (isSpoofingActive(pkgName)) {
+                                    val self = param.thisObject as? Location ?: return
+                                    amendLocationInPlace(self)
                                 }
                             }
                         }
@@ -1544,6 +1597,30 @@ object LocationHook {
                         }
                     )
                 }
+                "addNmeaListener", "registerGnssMeasurementsCallback" -> {
+                    XposedBridge.hookMethod(
+                        method,
+                        object : XC_MethodHook() {
+                            override fun beforeHookedMethod(param: MethodHookParam) {
+                                if (!isAuxiliaryBlockActive(pkgName)) return
+                                param.result = if (method.returnType == Boolean::class.javaPrimitiveType) true else null
+                                HookLogReporter.recordLocationRequest(
+                                    packageName = pkgName,
+                                    action = "LocationManager.${method.name} (已阻断)",
+                                    details = buildDetailedLocationLog(
+                                        layer = "SDK/AntiLeak",
+                                        methodSig = "LocationManager.${method.name}",
+                                        active = true,
+                                        provider = LocationManager.GPS_PROVIDER,
+                                        extraNote = "已阻断原始 NMEA/GNSS 测量监听以防定位泄漏"
+                                    ),
+                                    isSpoofed = true,
+                                    throttleMs = 4000L
+                                )
+                            }
+                        }
+                    )
+                }
             }
         }
     }
@@ -1680,6 +1757,36 @@ object LocationHook {
                             }
                         )
                     }
+                    "extractResult" -> {
+                        XposedBridge.hookMethod(
+                            method,
+                            object : XC_MethodHook() {
+                                override fun afterHookedMethod(param: MethodHookParam) {
+                                    val active = isSpoofingActive(pkgName)
+                                    val resultObj = param.result ?: return
+                                    if (!active) return
+                                    runCatching {
+                                        @Suppress("UNCHECKED_CAST")
+                                        val locs = XposedHelpers.callMethod(resultObj, "getLocations") as? List<Location>
+                                        locs?.forEach { amendLocationInPlace(it) }
+                                    }
+                                    HookLogReporter.recordLocationRequest(
+                                        packageName = pkgName,
+                                        action = "GmsLocationResult.extractResult (PendingIntent)",
+                                        details = buildDetailedLocationLog(
+                                            layer = "GMS/PendingIntent",
+                                            methodSig = "com.google.android.gms.location.LocationResult.extractResult(Intent)",
+                                            active = true,
+                                            provider = "fused",
+                                            extraNote = "已拦截 PendingIntent 投递的 GMS LocationResult"
+                                        ),
+                                        isSpoofed = true,
+                                        throttleMs = 1500L
+                                    )
+                                }
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -1775,6 +1882,12 @@ object LocationHook {
                                         isSpoofed = active,
                                         throttleMs = 400L
                                     )
+                                }
+
+                                override fun afterHookedMethod(param: MethodHookParam) {
+                                    val task = param.result ?: return
+                                    trackedLocationTasks[task] = true
+                                    hookGmsTaskClassIfNeeded(task.javaClass, pkgName)
                                 }
                             }
                         )
@@ -1889,6 +2002,358 @@ object LocationHook {
                             }
                         )
                     }
+                }
+            }
+        }
+    }
+
+    private fun hookGmsTaskClassIfNeeded(taskClass: Class<*>, pkgName: String) {
+        if (!hookedGmsTaskClasses.add(taskClass)) return
+
+        for (method in taskClass.declaredMethods) {
+            when (method.name) {
+                "getResult" -> {
+                    XposedBridge.hookMethod(
+                        method,
+                        object : XC_MethodHook() {
+                            override fun afterHookedMethod(param: MethodHookParam) {
+                                val task = param.thisObject ?: return
+                                if (trackedLocationTasks[task] != true) return
+                                if (!isSpoofingActive(pkgName)) return
+
+                                val res = param.result
+                                if (res is Location) {
+                                    amendLocationInPlace(res)
+                                } else if (res == null) {
+                                    param.result = createSpoofedLocation(lastRealLocation, "fused")
+                                }
+                            }
+                        }
+                    )
+                }
+                "addOnSuccessListener" -> {
+                    XposedBridge.hookMethod(
+                        method,
+                        object : XC_MethodHook() {
+                            override fun beforeHookedMethod(param: MethodHookParam) {
+                                val task = param.thisObject ?: return
+                                if (trackedLocationTasks[task] != true) return
+                                val listener = param.args.firstOrNull { arg ->
+                                    arg != null && arg.javaClass.methods.any { m ->
+                                        m.name == "onSuccess" && m.parameterCount == 1
+                                    }
+                                } ?: return
+                                trackedSuccessListeners[listener] = true
+                                hookGmsSuccessListenerIfNeeded(listener.javaClass, pkgName)
+                            }
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    private fun hookGmsSuccessListenerIfNeeded(listenerClass: Class<*>, pkgName: String) {
+        if (!hookedGmsSuccessListenerClasses.add(listenerClass)) return
+
+        for (method in listenerClass.declaredMethods) {
+            if (method.name == "onSuccess" && method.parameterCount == 1) {
+                XposedBridge.hookMethod(
+                    method,
+                    object : XC_MethodHook() {
+                        override fun beforeHookedMethod(param: MethodHookParam) {
+                            val listener = param.thisObject ?: return
+                            if (trackedSuccessListeners[listener] != true) return
+                            if (!isSpoofingActive(pkgName)) return
+
+                            val arg = param.args.firstOrNull()
+                            if (arg is Location) {
+                                amendLocationInPlace(arg)
+                            } else if (arg == null) {
+                                param.args[0] = createSpoofedLocation(lastRealLocation, "fused")
+                            }
+                        }
+                    }
+                )
+            }
+        }
+    }
+
+    private fun hookPendingIntentLocationExtras(lpparam: XC_LoadPackage.LoadPackageParam, pkgName: String) {
+        val intentClass = XposedHelpers.findClassIfExists(
+            "android.content.Intent",
+            lpparam.classLoader
+        ) ?: return
+
+        for (method in intentClass.declaredMethods) {
+            if (method.name == "getParcelableExtra") {
+                XposedBridge.hookMethod(
+                    method,
+                    object : XC_MethodHook() {
+                        override fun afterHookedMethod(param: MethodHookParam) {
+                            val key = param.args.firstOrNull() as? String ?: return
+                            if (key != LocationManager.KEY_LOCATION_CHANGED) return
+                            if (!isSpoofingActive(pkgName)) return
+                            val loc = param.result as? Location ?: return
+                            amendLocationInPlace(loc)
+                        }
+                    }
+                )
+            }
+        }
+    }
+
+    /**
+     * Layer 3: Blocks auxiliary non-GPS location sources (Wi-Fi scans, connected BSSID/SSID,
+     * Wi-Fi RTT, BLE scans, and cellular tower info) strictly inside LSPosed-scoped target apps.
+     */
+    private fun hookAuxiliaryLocationSources(lpparam: XC_LoadPackage.LoadPackageParam, pkgName: String) {
+        hookWifiLocationLeak(lpparam, pkgName)
+        hookBluetoothLocationLeak(lpparam, pkgName)
+        hookCellLocationLeak(lpparam, pkgName)
+    }
+
+    private fun hookWifiLocationLeak(lpparam: XC_LoadPackage.LoadPackageParam, pkgName: String) {
+        val wifiManagerClass = XposedHelpers.findClassIfExists(
+            "android.net.wifi.WifiManager",
+            lpparam.classLoader
+        )
+        if (wifiManagerClass != null) {
+            for (method in wifiManagerClass.declaredMethods) {
+                when (method.name) {
+                    "getScanResults" -> {
+                        XposedBridge.hookMethod(
+                            method,
+                            object : XC_MethodHook() {
+                                override fun beforeHookedMethod(param: MethodHookParam) {
+                                    if (!isAuxiliaryBlockActive(pkgName)) return
+                                    param.result = emptyList<Any>()
+                                    HookLogReporter.recordLocationRequest(
+                                        packageName = pkgName,
+                                        action = "WifiManager.getScanResults (已阻断)",
+                                        details = buildDetailedLocationLog(
+                                            layer = "Aux/WiFi",
+                                            methodSig = "android.net.wifi.WifiManager.getScanResults()",
+                                            active = true,
+                                            provider = "wifi",
+                                            extraNote = "返回空扫描列表，防止 Wi-Fi BSSID 辅助定位泄漏"
+                                        ),
+                                        isSpoofed = true,
+                                        throttleMs = 5000L
+                                    )
+                                }
+                            }
+                        )
+                    }
+                    "registerScanResultsCallback" -> {
+                        XposedBridge.hookMethod(
+                            method,
+                            object : XC_MethodHook() {
+                                override fun beforeHookedMethod(param: MethodHookParam) {
+                                    if (!isAuxiliaryBlockActive(pkgName)) return
+                                    param.result = null
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
+        val iWifiProxyClass = XposedHelpers.findClassIfExists(
+            "android.net.wifi.IWifiManager\$Stub\$Proxy",
+            lpparam.classLoader
+        )
+        if (iWifiProxyClass != null) {
+            for (method in iWifiProxyClass.declaredMethods) {
+                if (method.name == "getScanResults") {
+                    XposedBridge.hookMethod(
+                        method,
+                        object : XC_MethodHook() {
+                            override fun beforeHookedMethod(param: MethodHookParam) {
+                                if (!isAuxiliaryBlockActive(pkgName)) return
+                                param.result = emptyList<Any>()
+                            }
+                        }
+                    )
+                }
+            }
+        }
+
+        val wifiInfoClass = XposedHelpers.findClassIfExists(
+            "android.net.wifi.WifiInfo",
+            lpparam.classLoader
+        )
+        if (wifiInfoClass != null) {
+            for (method in wifiInfoClass.declaredMethods) {
+                when (method.name) {
+                    "getBSSID", "getMacAddress" -> {
+                        XposedBridge.hookMethod(
+                            method,
+                            object : XC_MethodHook() {
+                                override fun beforeHookedMethod(param: MethodHookParam) {
+                                    if (!isAuxiliaryBlockActive(pkgName)) return
+                                    param.result = "02:00:00:00:00:00"
+                                }
+                            }
+                        )
+                    }
+                    "getSSID" -> {
+                        XposedBridge.hookMethod(
+                            method,
+                            object : XC_MethodHook() {
+                                override fun beforeHookedMethod(param: MethodHookParam) {
+                                    if (!isAuxiliaryBlockActive(pkgName)) return
+                                    param.result = "<unknown ssid>"
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
+        val wifiRttClass = XposedHelpers.findClassIfExists(
+            "android.net.wifi.rtt.WifiRttManager",
+            lpparam.classLoader
+        )
+        if (wifiRttClass != null) {
+            for (method in wifiRttClass.declaredMethods) {
+                if (method.name == "startRanging") {
+                    XposedBridge.hookMethod(
+                        method,
+                        object : XC_MethodHook() {
+                            override fun beforeHookedMethod(param: MethodHookParam) {
+                                if (!isAuxiliaryBlockActive(pkgName)) return
+                                param.result = null
+                            }
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    private fun hookBluetoothLocationLeak(lpparam: XC_LoadPackage.LoadPackageParam, pkgName: String) {
+        val bleScannerClass = XposedHelpers.findClassIfExists(
+            "android.bluetooth.le.BluetoothLeScanner",
+            lpparam.classLoader
+        )
+        if (bleScannerClass != null) {
+            for (method in bleScannerClass.declaredMethods) {
+                if (method.name == "startScan") {
+                    XposedBridge.hookMethod(
+                        method,
+                        object : XC_MethodHook() {
+                            override fun beforeHookedMethod(param: MethodHookParam) {
+                                if (!isAuxiliaryBlockActive(pkgName)) return
+                                param.result = if (method.returnType == Int::class.javaPrimitiveType) 0 else null
+                                HookLogReporter.recordLocationRequest(
+                                    packageName = pkgName,
+                                    action = "BluetoothLeScanner.startScan (已阻断)",
+                                    details = buildDetailedLocationLog(
+                                        layer = "Aux/BLE",
+                                        methodSig = "android.bluetooth.le.BluetoothLeScanner.startScan",
+                                        active = true,
+                                        provider = "ble",
+                                        extraNote = "已阻断 BLE 信标与周边扫描，不影响蓝牙音频连接"
+                                    ),
+                                    isSpoofed = true,
+                                    throttleMs = 5000L
+                                )
+                            }
+                        }
+                    )
+                }
+            }
+        }
+
+        val btAdapterClass = XposedHelpers.findClassIfExists(
+            "android.bluetooth.BluetoothAdapter",
+            lpparam.classLoader
+        )
+        if (btAdapterClass != null) {
+            for (method in btAdapterClass.declaredMethods) {
+                if (method.name == "startLeScan") {
+                    XposedBridge.hookMethod(
+                        method,
+                        object : XC_MethodHook() {
+                            override fun beforeHookedMethod(param: MethodHookParam) {
+                                if (!isAuxiliaryBlockActive(pkgName)) return
+                                param.result = false
+                            }
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    private fun hookCellLocationLeak(lpparam: XC_LoadPackage.LoadPackageParam, pkgName: String) {
+        val telephonyClass = XposedHelpers.findClassIfExists(
+            "android.telephony.TelephonyManager",
+            lpparam.classLoader
+        ) ?: return
+
+        for (method in telephonyClass.declaredMethods) {
+            when (method.name) {
+                "getAllCellInfo", "getNeighboringCellInfo" -> {
+                    XposedBridge.hookMethod(
+                        method,
+                        object : XC_MethodHook() {
+                            override fun beforeHookedMethod(param: MethodHookParam) {
+                                if (!isAuxiliaryBlockActive(pkgName)) return
+                                param.result = emptyList<Any>()
+                                HookLogReporter.recordLocationRequest(
+                                    packageName = pkgName,
+                                    action = "TelephonyManager.${method.name} (已阻断)",
+                                    details = buildDetailedLocationLog(
+                                        layer = "Aux/Cell",
+                                        methodSig = "android.telephony.TelephonyManager.${method.name}()",
+                                        active = true,
+                                        provider = "cell",
+                                        extraNote = "返回空基站列表，防止蜂窝基站辅助定位泄漏"
+                                    ),
+                                    isSpoofed = true,
+                                    throttleMs = 5000L
+                                )
+                            }
+                        }
+                    )
+                }
+                "getCellLocation" -> {
+                    XposedBridge.hookMethod(
+                        method,
+                        object : XC_MethodHook() {
+                            override fun beforeHookedMethod(param: MethodHookParam) {
+                                if (!isAuxiliaryBlockActive(pkgName)) return
+                                param.result = null
+                            }
+                        }
+                    )
+                }
+                "requestCellInfoUpdate" -> {
+                    XposedBridge.hookMethod(
+                        method,
+                        object : XC_MethodHook() {
+                            override fun beforeHookedMethod(param: MethodHookParam) {
+                                if (!isAuxiliaryBlockActive(pkgName)) return
+                                val callback = param.args.firstOrNull { arg ->
+                                    arg != null && arg.javaClass.methods.any { m ->
+                                        m.name == "onCellInfo" && m.parameterCount == 1
+                                    }
+                                }
+                                if (callback != null) {
+                                    mainHandler.post {
+                                        runCatching {
+                                            XposedHelpers.callMethod(callback, "onCellInfo", emptyList<Any>())
+                                        }
+                                    }
+                                }
+                                param.result = null
+                            }
+                        }
+                    )
                 }
             }
         }

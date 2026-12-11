@@ -87,6 +87,8 @@
     <string name="joystick_disabled">懸浮搖桿已關閉</string>
     <string name="advanced_hook">深度底層 Binder &amp; GNSS 偽裝（免重啟）</string>
     <string name="advanced_summary">在目標程序內攔截 ILocationManager Binder 通訊與衛星狀態，無需勾選系統框架或重啟手機</string>
+    <string name="block_auxiliary_location">阻斷 Wi-Fi / 藍牙 / 基地台輔助定位</string>
+    <string name="block_auxiliary_location_summary">僅在作用域內目標應用程式中屏蔽 Wi-Fi 掃描、匿名化 BSSID/SSID、阻斷 BLE/基地台及原始 NMEA/GNSS 量測，防止輔助定位洩漏</string>
     <string name="random_position">隨機座標微偏</string>
     <string name="random_position_summary">在設定位置周圍小範圍隨機微調經緯度，模擬真實感測器抖動</string>
     <string name="drawer_open">打開側邊欄</string>

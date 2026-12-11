@@ -87,6 +87,8 @@
     <string name="joystick_disabled">ジョイスティック無効</string>
     <string name="advanced_hook">深層 Binder &amp; GNSS 偽装（再起動不要）</string>
     <string name="advanced_summary">対象プロセス内で ILocationManager Binder 通信と衛星状態をフック（システムフレームワーク不要・再起動不要）</string>
+    <string name="block_auxiliary_location">Wi-Fi / BLE / 基地局の補助測位をブロック</string>
+    <string name="block_auxiliary_location_summary">スコープ対象アプリ内でのみ Wi-Fi スキャン・BSSID/SSID・BLE・基地局・NMEA/GNSS 生計測を遮断し、位置リークを防止します</string>
     <string name="random_position">ランダム位置揺らぎ</string>
     <string name="random_position_summary">設定位置の周囲で座標を微小にランダム変動させます</string>
     <string name="drawer_open">メニューを開く</string>
